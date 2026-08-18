@@ -1,0 +1,5 @@
+jobs/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+answer.txt

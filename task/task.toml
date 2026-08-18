@@ -1,0 +1,112 @@
+artifacts = ["/app/reconstruct.py"]  # the program the verifier runs against held-out logs
+
+[task]
+name = "kit/wal-snapshot-reconstruction"
+description = "Reconstruct MVCC snapshot state from a binary write-ahead log against a normative spec with two deliberately unconventional rules."
+
+[metadata]
+task_objective = ["implement"]
+artifact_type = ["single_script_or_program"]
+expert_time_estimate_hours = 4
+
+difficulty_explanation = """
+The work is not algorithmically deep — it is a parse, a transaction-outcome
+resolution and a per-key selection — but every step has a decision point where
+the conventional answer is wrong, and the specification says so plainly rather
+than hiding it. Difficulty comes from reading precisely under the pull of prior
+knowledge, which is the failure mode that matters for a coding agent.
+
+Two rules are inverted from what an engineer who has worked with PostgreSQL will
+recall. A subtransaction that committed before its parent aborted is retained,
+where MVCC engines discard it; and ties on effective commit LSN, which arise from
+group commit, are broken by descending transaction id, where the conventional
+choice is ascending or simply last-write-wins. Both are stated normatively and
+both are called out as unconventional in the text, so nothing here is a guess.
+A solver that skims and pattern-matches produces a plausible reader that is wrong
+on two keys out of fifty, and the digest reports only that it is wrong.
+
+Four further decisions are less flagged and none is derivable from convention:
+effective commit LSN is a transaction's own and never inherited from a committed
+parent; torn records are discarded but still framed, so parsing continues without
+resynchronisation; only the commit LSN is compared against the snapshot, never
+the LSN of the write record itself; and a winning DELETE removes a key rather
+than storing an empty value, which matters because zero-length values are legal.
+
+The answer is a single digest, so there is no partial credit and no gradient to
+climb. Every one of these decisions must be right simultaneously.
+"""
+
+solution_explanation = """
+Parse the header, verify its CRC and read the snapshot LSN. Walk the records,
+discarding any whose CRC does not match while continuing to trust its framing.
+
+Resolve each transaction's own outcome from the last COMMIT or ABORT carrying its
+txid. Then resolve retention up the parent chain: aborted or in-flight is
+discarded; a top-level committed transaction is retained; a committed child of a
+committed parent inherits the parent's verdict; and a committed child of an
+aborted parent is retained exactly when its commit record precedes the parent's
+abort record, at which point resolution stops rather than continuing upward.
+
+Take each retained transaction's own commit LSN as its effective commit LSN and
+keep those at or below the snapshot. Group the visible PUT and DELETE records by
+key and pick the winner by effective commit LSN, then by descending txid, then by
+record order. PUT winners contribute their value; DELETE winners remove the key.
+
+Serialise the surviving keys in ascending byte order as hex-key, '=', hex-value,
+LF, hash with SHA-256 and write the 64 hex characters with a trailing LF.
+
+Two implementations were written independently — one resolving retention with
+memoised recursion and selecting winners by comparison, one resolving it with an
+explicit stack and selecting winners by sorting — and they agree on all seven
+logs.
+"""
+
+verification_explanation = """
+The verifier runs the agent's program against the shipped log and six held-out
+logs staged only at grading time, comparing each digest against one derived from
+the specification in memory during the same run. Nothing about any expected
+answer is stored on disk during the agent's turn.
+
+Ordering is treated as a security property. Before any agent code executes, the
+verifier imports the reference, computes all seven expected digests, copies the
+held-out log inputs to a private directory, snapshots the trusted support-package
+sources, then deletes the reference, the held-out log directory and every
+__pycache__ under /tests, and refuses to continue if any of that material
+survives. Two concrete bypasses motivated this and both are shipped as
+regression exploits in the repository: a submission that imports the reference
+from /tests and delegates to it, and a submission that rewrites the shared
+support package under /app so that the canonical serialiser returns a constant,
+which would otherwise corrupt the reference and the submission identically and
+compare equal. The second is closed by resolving the package from a trusted copy
+inside /tests, asserting at runtime that it loaded from there, and comparing
+/app/walkit byte for byte afterwards.
+
+A salted one-way fingerprint of the expected digest for the shipped log is pinned
+in the verifier. It is not the digest, so it reveals nothing, and a fixture or
+reference that drifts fails loudly instead of grading every submission wrong.
+
+Calibration is recorded in scratchpad/NOTES.md and reproduced by
+scratchpad/calibrate.py, which patches the reference into nine variants — one per
+plausible misreading — and asserts that the independent solution matches the
+reference and that all nine differ from it and from each other. It exits non-zero
+otherwise. The variants are ascending-txid tie-break, record-order tie-break,
+PostgreSQL subtransaction semantics, unconditional subtransaction retention,
+including aborted transactions, read-committed visibility, replaying torn
+records, tombstones stored as empty values, and inheriting the parent's commit
+LSN.
+"""
+
+[verifier]
+timeout_sec = 900.0                # runs the agent's program over 7 logs, plus reference derivation
+
+[agent]
+timeout_sec = 4800.0               # a solver that re-reads the spec after a wrong assumption needs the headroom
+
+[environment]
+build_timeout_sec = 600.0
+cpus = 2
+memory_mb = 2048
+storage_mb = 10240
+gpus = 0
+allow_internet = true
+mcp_servers = []

@@ -1,0 +1,13 @@
+# Keep the build context to just the inputs COPYed into the image (data/).
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+.DS_Store
+
+# Answer files, if anyone runs a reader inside the context while iterating.
+answer.txt
+*.out
